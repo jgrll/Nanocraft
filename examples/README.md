@@ -26,6 +26,10 @@ The structures are provided as 3 compressed archives (.tar.xz).
   * TiO2 oxide models generated with various numbers of dangling bonds on surface Ti, with the corresponding 'coordination.json' files and code input.
   * A 25 nm spherical Pt model and its CIF file.
 
+* 'dataset3_si.tar.xz'
+  * A subset of 38 CdSe nanocrystals from dataset1 passivated with four shells: thiol, chlorine, ammonia and acetate (3 schemes)
+  * The relaxed structures (tight-binding Hamiltonian, xTB) are provided.
+
 Extract one archive:
 tar -xJf datasetX.tar.xz
 
