@@ -8,7 +8,7 @@ from .utls import handle_random_seed, vec_diff_unit, compute_COM, rodrigues_rot,
 from .cnfg import NC_TOP_DIR, OXBARE_MAP, COORD_MAP, DEFAULT_ANGLE
 from .fcts import get_facets_from_family, is_facet_defined, get_sub_facet_info, load_facets, get_ats_from_facet
 from .molutls import *
-from .srflyrs import get_core_atoms_and_outer_layer, get_species_in_outer_layer, get_ligands_from_capping_layer
+from .srflyrs import get_core_atoms_and_outer_layer, get_species_in_outer_layer, get_ligands_from_capping_layer, chain_detection
 
 
 def get_cluster_ox(cluster, oxidation_estim=None):
@@ -60,8 +60,8 @@ def _get_sign(label):
 
 def _pseudorandom_removal(capped_cluster, rem_formula, nrem): 
     cap_anchor = get_anchor_from_formula(rem_formula)
-    core_atoms, capping_atoms = get_core_atoms_and_outer_layer(capped_cluster, 'cap')
-    capping_groups = get_ligands_from_capping_layer(capping_atoms, rem_formula, cap_anchor)
+    core_atoms, _ = get_core_atoms_and_outer_layer(capped_cluster, 'cap')
+    capping_groups = _get_ligands_from_anchors(capped_cluster, rem_formula, cap_anchor)
     
     # we need to know where to store the ligands based on the coordination of the closest bulk atom
     all_coords_surf     = list(COORD_MAP['surf_coord'].values())
@@ -95,8 +95,7 @@ def _pseudorandom_removal(capped_cluster, rem_formula, nrem):
 
 def _random_removal(capped_cluster, rem_formula, nrem): 
     cap_anchor = get_anchor_from_formula(rem_formula)
-    _, capping_atoms = get_core_atoms_and_outer_layer(capped_cluster, 'cap')
-    capping_groups   = get_ligands_from_capping_layer(capping_atoms, rem_formula, cap_anchor)
+    capping_groups   = _get_ligands_from_anchors(capped_cluster, rem_formula, cap_anchor)
     nrem_avail = len(capping_groups)
     nrem_true  = min(nrem, nrem_avail)
     indices = np.arange(nrem_avail)
@@ -193,11 +192,11 @@ def _sites_removal(cluster, oxidation_estim, neutral_reach):
         this_nrem = min(this_needed, this_avail)
         nrem_dict[candidate] = this_nrem
         start_ox -= this_nrem * this_ox # update
-        if start_ox <= 0: 
+        if abs(start_ox) <= 0: # if zero we stop, otherwise we try other groups
             break
 
     logger.info(f"Following groups will be removed (nrem times): {nrem_dict}")
-    logger.info(f"Final oxydation degree (reachable): {start_ox}")
+    logger.info(f"Final oxydation degree (reached): {start_ox}")
     for group, nrem in nrem_dict.items():
         cluster = removal_method(cluster, group, nrem=nrem)
     return cluster
@@ -308,6 +307,39 @@ def _sites_passivation(cluster, sites, fragment):
     return cluster
 
 
+def _get_safe_eperp(axis, candidate=None, tol=1e-6):
+    # fix bug when eperp_start is parallel to epara
+    axis = np.asarray(axis, dtype=float)
+    axis = axis / np.linalg.norm(axis)
+    if candidate is not None:
+        cand = np.asarray(candidate, dtype=float)
+        perp = cand - np.dot(cand, axis) * axis
+        norm = np.linalg.norm(perp)
+        if norm > tol:
+            return perp / norm
+    helper = np.eye(3)[np.argmin(np.abs(axis))]
+    perp = np.cross(axis, helper)
+    return perp / np.linalg.norm(perp)
+
+
+def _get_ligands_from_anchors(capped_cluster, rem_formula, cap_anchor):
+    core_atoms, capping_layer = get_core_atoms_and_outer_layer(capped_cluster, 'cap')
+    _, outer_core_atoms = get_core_atoms_and_outer_layer(core_atoms, 'nc')
+    target = get_dict_from_formula(rem_formula)
+    ligands = []
+    for candidate in capping_layer:
+        if candidate[0] != cap_anchor:
+            continue 
+        _, num = get_neighbors(candidate, outer_core_atoms, tolerance=0.15) 
+        if num == 0:
+            continue
+        chain = chain_detection(capping_layer, candidate)
+        capping_layer = remove_ats_from_mol(chain, capping_layer)
+        if get_dict_from_formula(get_formula_from_xyz(chain)) == target:
+            ligands.append(chain)
+    return ligands
+
+
 def _get_eperp_pool(e_para, e_perp_start, nperp):
     thetas  = [2*k*np.pi/nperp for k in range(nperp)]
     return [rodrigues_rot(e_perp_start, e_para, theta) for theta in thetas]
@@ -354,7 +386,7 @@ def add_group_on_top(cluster, reference_atom, labels, nperp=12):
         remaining_atoms_angles = [(labels[1], theta), (labels[2], theta)]
  
     # possible positions for second atom in both remaining cases
-    e_perp_start = vec_diff_unit(neighbors_COM, neighbors[0])
+    e_perp_start = _get_safe_eperp(e_para, vec_diff_unit(neighbors_COM, neighbors[0]))
     e_perp_pool  = _get_eperp_pool(e_para, e_perp_start, nperp)
     for label, angle in remaining_atoms_angles: 
         pool = _get_test_positions_pool(first_atom, e_para, e_perp_pool, label, angle)
@@ -382,7 +414,7 @@ def add_group_on_bridge(cluster, reference_atoms, labels, nperp=12):
     # triatomic case
     theta = np.deg2rad(get_ba_from_map(labels[0], labels[1], labels[2])) / 2.0    
     e_inter = vec_diff_unit(reference_atoms[1], reference_atoms[0])  # local ex
-    e_perp  = np.cross(e_z, e_inter)                                 # local ey
+    e_perp  = _get_safe_eperp(e_z, np.cross(e_z, e_inter))           # local ey, robust
     e_perp /= np.linalg.norm(e_perp)
     e_perps = _get_eperp_pool(e_z, e_perp, nperp)
 
@@ -418,7 +450,7 @@ def passivate(settings, output_dir=None):
     facet_constrain = settings['facet_constrain'] if 'facet_constrain' in settings else None 
     coord_constrain = settings['coord_constrain'] if 'coord_constrain' in settings else None 
     oxidation_estim = settings['oxidation_method'] if 'oxidation_method' in settings else 'all_ox'
-    neutral_reach   = settings['neutral_reach'] if 'neutral_reach' in settings else 'full'     
+    neutral_reach   = settings['neutral_reach'] if 'neutral_reach' in settings else 'random'
     random_seed     = settings['random_seed'] if 'random_seed' in settings else True
 
     xyz_cluster = load_xyz(nanocrystal_file, center_COM=True, sanity_check=True)
@@ -447,5 +479,5 @@ def passivate(settings, output_dir=None):
     if output_dir is None:
         output_dir = os.path.join(NC_TOP_DIR, "passivated")
     filepath = get_filepath_for_xyz(xyz_cluster, output_dir)
-    header = f"Passivation using {[step[-1] for step in passiv_scheme]} on {[step[0] for step in passiv_scheme]}, constrains: {list(zip(facet_constrain, coord_constrain, binding_site))}. Ox.: {neutral_reach}, {oxidation_estim}, seed={random_seed}."
+    header = f"Passivation using {[step[-1] for step in passiv_scheme]} on {[step[0] for step in passiv_scheme]}, constrains: {list(zip(facet_constrain, coord_constrain, binding_site))}. Ox.: {neutral_reach}, {oxidation_estim}, seed={seed}."
     save_xyz(xyz_cluster, filepath, header_message=header, remove_duplicates=False)

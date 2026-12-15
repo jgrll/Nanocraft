@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+message: >-
+  If you use Nanocraft in your work, please cite both the software (this
+  repository) and the associated preprint listed under references.
+type: software
+title: "Nanocraft: Nanocrystal Assembly and Functionalization Toolkit"
+abstract: >-
+  Nanocraft is an open source Python toolkit for the generation and
+  functionalization of nanocrystals and nanoparticles. Operated locally through
+  a Jupyter Notebook interface, it generates bare nanocrystals from CIF or XYZ
+  supercells, performs automated surface passivation based on local oxidation
+  states, and enables facet-selective ligand attachment. Structures are
+  exported in XYZ format for use in molecular dynamics, density functional
+  theory, and machine-learning workflows.
+version: 1.0.0
+date-released: "2026-09-18"
+license: MIT
+repository-code: "https://github.com/jgrll/Nanocraft/"
+url: "https://github.com/jgrll/Nanocraft/"
+authors:
+  - family-names: Grill
+    given-names: Justin
+  - family-names: Domin
+    given-names: Dominik
+  - family-names: Humbert
+    given-names: Christophe
+  - family-names: Clavaguéra
+    given-names: Carine
+keywords:
+  - nanocrystals
+  - nanoparticles
+  - surface passivation
+  - ligand functionalization
+  - structure generation
+  - machine learning datasets
+references:
+  - type: article
+    title: "Nanocraft: Nanocrystal Assembly and Functionalization Toolkit"
+    authors:
+      - family-names: Grill
+        given-names: Justin
+      - family-names: Domin
+        given-names: Dominik
+      - family-names: Humbert
+        given-names: Christophe
+      - family-names: Clavaguéra
+        given-names: Carine
+    journal: "ChemRxiv"
+    year: 2026
+    doi: "10.26434/chemrxiv.15009532/v1"
+    notes: "Preprint"

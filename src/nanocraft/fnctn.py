@@ -5,7 +5,7 @@ from scipy.spatial.distance import cdist
 from .log_cnfg import logger
 from .utls import vec_diff_unit, compute_COM, to_unit_interval, settings_keys_check, handle_random_seed, get_random_angle, rotate_around_axis, normalize_data_like
 from .ioxyz import load_xyz, get_filepath_for_xyz, get_formula_from_xyz, save_xyz, get_anchor_from_formula
-from .cnfg import COORD_MAP, NC_TOP_DIR
+from .cnfg import COORD_MAP, NC_TOP_DIR, RVDW_MAP
 from .molutls import distance_between, get_neighbors, order_by_distance, get_closest_ats_in_mol, remove_ats_from_mol, add_ats_to_mol, get_bl_from_map
 from .srflyrs import surface_area_estimation, get_core_atoms_and_outer_layer, get_ligands_from_capping_layer, retrieve_labels_simplices, surface_tessellation
 
@@ -61,6 +61,15 @@ def _substitute_ligands(xyz_cluster, start_fragment, end_fragment, start_anchor)
     return xyz_cluster
 
 
+def _substitute_fictitious(ligand, frame):
+    # like _substitute_ligands, but just to get final positions with no change of the cluster
+    r0, ex, ey, ez = frame
+    positions = r0 + ligand[:, 1:].astype(float) @ np.stack([ex, ey, ez])
+    atoms = np.empty((len(ligand), 4), dtype=object)
+    atoms[:, 0], atoms[:, 1:] = ligand[:, 0], positions
+    return atoms
+
+
 def functionalize(settings, output_dir=None):
     valid_keys = {'ligand_file', 'nanocrystal_file', 'density_type', 'density_value',
                   'anchor_fragment', 'placement_method', 'random_angle', 'random_seed'}
@@ -75,7 +84,7 @@ def functionalize(settings, output_dir=None):
     anchor_fragment = settings['anchor_fragment']
     placement_method = settings['placement_method']
     random_seed  = settings['random_seed'] if 'random_seed' in settings else True
-    random_angle = settings['random_angle'] if 'random_angle' in settings else True
+    random_angle = settings['random_angle'] if 'random_angle' in settings else False
 
     xyz_cluster = load_xyz(nanocrystal_file, sanity_check=True, center_COM=True)
     end_ligand  = load_xyz(ligand_file, sanity_check=True, center_COM=False)
@@ -99,15 +108,16 @@ def functionalize(settings, output_dir=None):
     
     # substitute anchor fragment (old ligand) by the new ligands
     start_ligands_selected = [start_ligands[i] for i in selected_indices]
+    cap_atoms, nplaced = capping_layer, 0 # atoms of the ligands present on the surface
     for start_ligand in start_ligands_selected:
-        end_ligand_updated = _apply_random_rotation(end_ligand, random_angle)
-        xyz_cluster = _substitute_ligands(xyz_cluster, start_ligand, end_ligand_updated, anchor)
+        xyz_cluster, cap_atoms, placed = _place_ligand(xyz_cluster, cap_atoms, start_ligand, end_ligand, anchor,  random_angle)
+        nplaced += int(placed)
     
     # save to file  
     if output_dir is None:
         output_dir = os.path.join(NC_TOP_DIR, "functionalized")
-    filepath = get_filepath_for_xyz(xyz_cluster, output_dir, f"{nsubs}L")
-    header = f"{nsubs} ligands added ({get_formula_from_xyz(end_ligand)}), {placement_method} placement, random_angle={random_angle}, random_seed={random_seed}."
+    filepath = get_filepath_for_xyz(xyz_cluster, output_dir, f"{nplaced}L")
+    header = f"{nplaced} ligands added ({get_formula_from_xyz(end_ligand)}), {placement_method} placement, random_angle={random_angle}, random_seed={seed}."
     save_xyz(xyz_cluster, filepath, header_message=header, remove_duplicates=False)
 
 
@@ -115,10 +125,10 @@ def functionalize_bare(settings, output_dir=None):
     # check si au moins un atom fait partie d'autre chose que le coeurs (in ligands)
     valid_keys = {'ligand_file', 'nanocrystal_file', 'density_type', 'density_value', 'anchor_type',
                   'anchor_site', 'placement_method', 'random_angle', 'random_seed', 'nloc_COM', 'alpha_tessel'}
-    mandatory_keys = {'ligand_file', 'nanocrystal_file', 'density_type', 
+    mandatory_keys = {'ligand_file', 'nanocrystal_file', 'density_type',
                       'density_value','anchor_site', 'placement_method', 'anchor_type'}
     settings_keys_check(settings, valid_keys, mandatory_keys)
-
+    
     ligand_file = settings['ligand_file']
     nanocrystal_file = settings['nanocrystal_file']
     density_value = settings['density_value']
@@ -128,7 +138,7 @@ def functionalize_bare(settings, output_dir=None):
     placement_method = settings['placement_method']
     nloc_COM = settings['nloc_COM'] if 'nloc_COM' in settings else False
     random_seed  = settings['random_seed'] if 'random_seed' in settings else True
-    random_angle = settings['random_angle'] if 'random_angle' in settings else True
+    random_angle = settings['random_angle'] if 'random_angle' in settings else False
     alpha = settings['alpha_tessel'] if 'alpha_tessel' in settings else 1.2
 
     xyz_cluster = load_xyz(nanocrystal_file, sanity_check=True, center_COM=True)
@@ -144,7 +154,7 @@ def functionalize_bare(settings, output_dir=None):
     _, capping_layer = get_core_atoms_and_outer_layer(xyz_cluster, 'cap')
     if len(capping_layer) > 0:
         logger.error("The cluster provided for 'functionalize_bare' is not bare. Consider using 'functionalize' method instead.")
-        return # or raise error ?
+        return
     
     _, simplices, area, _ = surface_tessellation(xyz_cluster, method="alpha", alpha=alpha)
     labelled_simplices = retrieve_labels_simplices(xyz_cluster, simplices)
@@ -170,15 +180,19 @@ def functionalize_bare(settings, output_dir=None):
     xyz_cluster = add_ats_to_mol(dummy_atoms, xyz_cluster)
 
     # replace dummy atom by the proper ligand
+    cap_atoms, nplaced = np.empty((0, 4), dtype=object), 0 # ligands already placed (the surface is bare)
     for dummy_atom in dummy_atoms:
-        end_ligand_updated = _apply_random_rotation(end_ligand, random_angle)
-        xyz_cluster = _substitute_ligands(xyz_cluster, dummy_atom, end_ligand_updated, str(dummy_atom[0]))
+        xyz_cluster, cap_atoms, placed = _place_ligand(xyz_cluster, cap_atoms, dummy_atom, end_ligand, str(dummy_atom[0]), random_angle)
+        if placed:
+            nplaced += 1
+        else:
+            xyz_cluster = remove_ats_from_mol(dummy_atom, xyz_cluster) # no ligand on this site: remove the placeholder
 
     # save to file  
     if output_dir is None:
         output_dir = os.path.join(NC_TOP_DIR, "functionalized_bare")
-    filepath = get_filepath_for_xyz(xyz_cluster, output_dir, f"{nsubs}L")
-    header = f"{nsubs} ligands added ({get_formula_from_xyz(end_ligand)}), {placement_method} placement, random_angle={random_angle}, random_seed={random_seed}."
+    filepath = get_filepath_for_xyz(xyz_cluster, output_dir, f"{nplaced}L")
+    header = f"{nplaced} ligands added ({get_formula_from_xyz(end_ligand)}), {placement_method} placement,  random_angle={random_angle}, random_seed={seed}."
     save_xyz(xyz_cluster, filepath, header_message=header, remove_duplicates=False)
     return
 
@@ -301,3 +315,81 @@ def _apply_random_rotation(ligand, enabled):
     if enabled:
         return rotate_around_axis(ligand, [0., 0., 1.], get_random_angle())
     return ligand.copy()
+
+
+def _vdw_radii(labels):
+    fallback    = 2.00
+    missing_val = set()
+    radii = []
+    for label in labels:
+        radius = RVDW_MAP.get(label, np.nan)
+        if radius is None or not np.isfinite(radius):
+            if label not in missing_val:
+                logger.warning(f"No van der Waals radius for '{label}' in RVDW_MAP. Using fallback value of {fallback} angstrom.")
+                missing_val.add(label)
+            radius = fallback
+        radii.append(float(radius))
+    return np.array(radii)
+
+
+def _distance_eval(new_atoms, other_atoms):
+    if len(other_atoms) < 1:
+        return (np.inf, np.inf)
+    nearest = np.min(cdist(new_atoms[:, 1:].astype(float), other_atoms[:, 1:].astype(float)), axis=1)
+    return (round(float(np.min(nearest)), 6), float(np.mean(nearest)))
+
+
+def _collision_check(new_atoms, other_atoms):
+    # overlap if at least one pair of atoms is closer than the sum of their van der Waals radii
+    if len(other_atoms) < 1:
+        return False
+    distances = cdist(new_atoms[:, 1:].astype(float), other_atoms[:, 1:].astype(float))
+    thresholds = _vdw_radii(new_atoms[:, 0])[:, None] + _vdw_radii(other_atoms[:, 0])[None, :]
+    return bool(np.any(distances < thresholds))
+
+
+def _place_ligand(xyz_cluster, cap_atoms, start_fragment, end_ligand, anchor, random_angle, allow_overlap=False):
+    # Replace start_fragment by end_ligand, with an orientation that does not overlap any atoms
+    
+    if not isinstance(random_angle, bool):
+        raise ValueError("Invalid value for 'random_angle'. Should be a boolean.")
+
+    ntrials_phi = 18  # allowed trials for random azimuthal rotation
+
+    start_fragment = np.atleast_2d(start_fragment)
+    if len(cap_atoms) > 0:
+        others = remove_ats_from_mol(start_fragment, cap_atoms)
+    else:
+        others = cap_atoms
+    frame = _substitution_frame(xyz_cluster, start_fragment, anchor)
+    nat = len(end_ligand)
+    chosen = None
+
+    if allow_overlap: # allow_overlap is True, no orientation check
+        chosen = _apply_random_rotation(end_ligand, random_angle)
+
+    else:
+        if random_angle: # random angle is drawn until no overlap
+            for _ in range(int(ntrials_phi)):
+                candidate = _apply_random_rotation(end_ligand, True)
+                if not _collision_check(_substitute_fictitious(candidate, frame), others):
+                    chosen = candidate
+                    break
+        else: # rotation by step of 360 / ntrials_phi degrees, choose best angle
+            best_score = (-np.inf, -np.inf)
+            for k in range(int(ntrials_phi)):
+                candidate = rotate_around_axis(end_ligand, [0., 0., 1.], np.deg2rad(360. / int(ntrials_phi) * k))
+                atoms = _substitute_fictitious(candidate, frame)
+                if _collision_check(atoms, others):
+                    continue
+                score = _distance_eval(atoms, others)
+                if score > best_score:
+                    best_score, chosen = score, candidate
+
+    if chosen is None:
+        logger.warning(f"No orientation without overlap found for the ligand at site {np.round(frame[0], 3).tolist()}. No ligand placed.")
+        return xyz_cluster, cap_atoms, False
+    
+    xyz_cluster = _substitute_ligands(xyz_cluster, start_fragment, chosen, anchor)
+    
+    return xyz_cluster, add_ats_to_mol(xyz_cluster[-nat:], others), True

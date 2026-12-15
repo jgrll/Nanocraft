@@ -76,7 +76,7 @@ def _sanitize_coord_map(data: dict) -> dict:
 
 
 def _initialize_globals():
-    global RCOV_MAP, RAT_MAP, EN_MAP, BL_MAP, CUSTOM_BA_MAP
+    global RCOV_MAP, RAT_MAP, RVDW_MAP, EN_MAP, BL_MAP, CUSTOM_BA_MAP
     global LABEL_SET_ORDERED, COORD_MAP, COORD_MAP_ATOMS, AMU_MAP
     global DEFAULT_ANGLE
     global OXBARE_MAP
@@ -96,11 +96,15 @@ def _initialize_globals():
     RAT_MAP = _load_dat(ref_atomic_data_file, use_cols=[1,5], column_types=[str, float])
     RAT_MAP = {k: v / 100.0 for k, v in RAT_MAP.items()}   # convert from pm to angstrom
 
+    RVDW_MAP = _load_dat(ref_atomic_data_file, use_cols=[1,6], column_types=[str, float])
+    RVDW_MAP = {k: (v / 100.0) for k, v in RVDW_MAP.items()}
+
     EN_MAP = _load_dat(ref_atomic_data_file, use_cols=[1,3], column_types=[str, float])
 
     AMU_MAP = _load_dat(ref_atomic_data_file, use_cols=[1,2], column_types=[str, float])
     
     OXBARE_MAP = _load_dat(ref_atomic_data_file, use_cols=[1,7], column_types=[str, float])
+    OXBARE_MAP = {k: (v if v == v else 0.0) for k, v in OXBARE_MAP.items()}  # NaN (superheavy)
 
     label_list_ordered = [tpl[0] for tpl in _load_dat(ref_label_order_file, use_cols=[0], column_types=[str]).items()]
     LABEL_SET_ORDERED  = {element: index for index, element in enumerate(label_list_ordered)}

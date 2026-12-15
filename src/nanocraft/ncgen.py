@@ -144,10 +144,11 @@ def _subdir_naming(mask_shape, central_site):
     return f"{mask_shape}_{str(central_site)}"
     
 
-def _header_naming(mask_shape, rcut, fratio=None):
-    header = f"{mask_shape},Rc={round(rcut/10, 2)}"
+def _header_naming(mask_shape, rcut, central_site, fratio=None):
+    header  = f"{mask_shape},Rc={round(rcut/10, 2)}"
+    header += f",central_site={central_site}"
     if fratio is not None:
-        header += f",f={round(fratio, 2)}"
+        header += f",f={round(fratio, 2)}"        
     return header
 
 
@@ -222,7 +223,7 @@ def generate(settings, supercell, output_dir=None, remove_duplicates=True):
         else:
             output_dir = os.path.join(NC_TOP_DIR, "nanocrystals", subdir)
         # header naming
-        header = _header_naming(mask_shape, rcut, fratio)
+        header = _header_naming(mask_shape, rcut, central_site, fratio)
         filepath = get_filepath_for_xyz(cluster, output_dir)
         save_xyz(cluster, filepath, header_message=header, remove_duplicates=remove_duplicates)
         # generate facets if wanted
